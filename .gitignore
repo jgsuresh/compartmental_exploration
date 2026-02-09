@@ -1,0 +1,25 @@
+# Virtual environment
+.venv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Claude Code
+.claude/
+
+# Generated images and outputs
+*.png
+*.pdf
+calibration_output/
+
+# Windows
+nul
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
