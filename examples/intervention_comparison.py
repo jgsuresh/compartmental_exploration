@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from compartmental_exploration.model import CompartmentalMalariaModel
+from compartmental_exploration.model_jax import CompartmentalMalariaModelJAX
 from compartmental_exploration.parameters import Parameters
 from compartmental_exploration.interventions import ITN, IRS
 
@@ -20,9 +20,9 @@ from compartmental_exploration.interventions import ITN, IRS
 def run_intervention_scenarios():
     """Run model with different intervention strategies."""
 
-    # Base parameters (moderate-high transmission)
+    # Base parameters (moderate-high transmission, EIR=10)
     base_params = Parameters()
-    base_params.base_larval_capacity = 20000
+    base_target_eir = 10.0
 
     # Burn-in period before intervention
     burnin_years = 5
@@ -72,8 +72,8 @@ def run_intervention_scenarios():
     for scenario in scenarios:
         print(f"  {scenario['name']}...")
 
-        model = CompartmentalMalariaModel(Parameters(**base_params.to_dict()))
-        model.initialize(initial_prevalence=0.1)
+        model = CompartmentalMalariaModelJAX(Parameters(**base_params.to_dict()))
+        model.initialize(initial_prevalence=0.1, target_eir=base_target_eir)
 
         # Burn-in
         results_burnin = model.run(duration_days=burnin_years * 365, dt_output=30)

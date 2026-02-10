@@ -18,34 +18,32 @@ from pathlib import Path
 # Add parent to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from compartmental_exploration.model import CompartmentalMalariaModel
+from compartmental_exploration.model_jax import CompartmentalMalariaModelJAX
 from compartmental_exploration.parameters import Parameters
 
 
 def run_baseline_scenarios():
     """Run model at different transmission intensities."""
 
-    # Different larval capacities -> different EIR levels
-    larval_capacities = [5000, 10000, 20000, 40000, 80000]
+    # Different EIR levels (previously set via larval capacities)
+    target_eirs = [2.5, 5.0, 10.0, 20.0, 40.0]
     labels = ["Very Low", "Low", "Moderate", "High", "Very High"]
-    colors = plt.cm.viridis(np.linspace(0.2, 0.9, len(larval_capacities)))
+    colors = plt.cm.viridis(np.linspace(0.2, 0.9, len(target_eirs)))
 
     results_all = []
 
     print("Running baseline scenarios...")
-    for cap, label in zip(larval_capacities, labels):
-        print(f"  {label} transmission (K={cap})...")
+    for eir, label in zip(target_eirs, labels):
+        print(f"  {label} transmission (EIR={eir})...")
 
         params = Parameters()
-        params.base_larval_capacity = cap
-
-        model = CompartmentalMalariaModel(params)
-        model.initialize(initial_prevalence=0.1)
+        model = CompartmentalMalariaModelJAX(params)
+        model.initialize(initial_prevalence=0.1, target_eir=eir)
         results = model.run(duration_days=20*365, dt_output=30)
 
         results_all.append({
             "label": label,
-            "capacity": cap,
+            "eir": eir,
             "results": results,
             "final_prev": results["prevalence"][-1],
             "final_eir": results["eir"][-1] * 365,

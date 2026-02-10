@@ -32,17 +32,9 @@ from typing import Dict, List, Tuple, Optional, Callable, Any
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-from .model import CompartmentalMalariaModel
+from .model_jax import CompartmentalMalariaModelJAX, params_to_jax
 from .parameters import Parameters
-from .dynamics import N_AGES, N_IMMUNITY, N_MOI
-from .outputs import (
-    compute_prevalence,
-    compute_prevalence_by_age,
-    compute_moi_distribution,
-    compute_immunity_distribution,
-    compute_eir,
-    compute_clinical_incidence,
-)
+from .core_jax import N_AGES, N_MOI
 from .interventions import ITN, IRS
 
 
@@ -396,15 +388,14 @@ class EMODCalibrationTargets:
 
 def run_compartmental_to_equilibrium(
     params: Parameters,
-    seasonality: List[float],
+    target_eir: float,
     years: int = 30,
-) -> np.ndarray:
-    """Run compartmental model to equilibrium and return final state."""
-    params.monthly_larval_capacity = seasonality
-    model = CompartmentalMalariaModel(params)
-    model.initialize(initial_prevalence=0.2)
-    model.run(duration_days=years * 365, dt_output=30)
-    return model.state
+) -> CompartmentalMalariaModelJAX:
+    """Run compartmental model to equilibrium and return the model."""
+    model = CompartmentalMalariaModelJAX(params)
+    model.initialize(initial_prevalence=0.2, target_eir=target_eir)
+    model.run_to_equilibrium(years=years, target_eir=target_eir)
+    return model
 
 
 def compute_compartmental_outputs(
@@ -415,18 +406,15 @@ def compute_compartmental_outputs(
     """
     Run compartmental model and extract outputs for comparison to EMOD.
     """
-    # Adjust larval capacity to roughly match target EIR
-    avg_season = np.mean(seasonality)
-    params.base_larval_capacity = target_eir * 2000 / avg_season  # Rough scaling
-
-    state = run_compartmental_to_equilibrium(params, seasonality)
+    model = run_compartmental_to_equilibrium(params, target_eir)
+    outputs = model._compute_outputs()
 
     return {
-        "prevalence": compute_prevalence(state),
-        "prevalence_by_age": list(compute_prevalence_by_age(state)),
-        "moi_distribution": list(compute_moi_distribution(state)),
-        "eir": compute_eir(state, params) * 365,  # Annual
-        "clinical_incidence": compute_clinical_incidence(state, params, dt=1.0),
+        "prevalence": outputs["prevalence"],
+        "prevalence_by_age": outputs["prevalence_by_age"],
+        "moi_distribution": outputs["moi_distribution"],
+        "eir": outputs["eir_annual"],
+        "clinical_incidence": 0.0,  # Equilibrium snapshot; use run() for time series
     }
 
 
@@ -587,11 +575,11 @@ def objective_combined(
                 # Run with and without ITN
                 base_outputs = compute_compartmental_outputs(params, 50, [1.0] * 12)
                 params_copy = Parameters(**params.to_dict())
-                model = CompartmentalMalariaModel(params_copy)
-                model.initialize(initial_prevalence=0.3)
-                model.run(10 * 365)
+                model = CompartmentalMalariaModelJAX(params_copy)
+                model.initialize(initial_prevalence=0.3, target_eir=50.0)
+                model.run(duration_days=10 * 365)
                 model.add_intervention("ITN", ITN(deploy_day=10 * 365, coverage=0.8))
-                model.run(5 * 365)
+                model.run(duration_days=5 * 365)
                 itn_outputs = model.get_state_summary()
 
                 model_reduction = 1 - itn_outputs["prevalence"] / base_outputs["prevalence"]

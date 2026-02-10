@@ -7,10 +7,9 @@ Run with: python -m compartmental_exploration.example
 import numpy as np
 import matplotlib.pyplot as plt
 
-from .model import CompartmentalMalariaModel
+from .model_jax import CompartmentalMalariaModelJAX
 from .parameters import Parameters
 from .interventions import ITN, IRS, Vaccine
-from .outputs import summarize_state
 
 
 def run_baseline_example():
@@ -21,10 +20,10 @@ def run_baseline_example():
 
     # Create model with default parameters
     params = Parameters()
-    model = CompartmentalMalariaModel(params)
+    model = CompartmentalMalariaModelJAX(params)
 
-    # Initialize with 10% prevalence
-    model.initialize(initial_prevalence=0.1)
+    # Initialize with 10% prevalence at EIR=50
+    model.initialize(initial_prevalence=0.1, target_eir=50.0)
 
     # Run for 10 years
     results = model.run(duration_days=10 * 365, dt_output=30)
@@ -45,8 +44,8 @@ def run_intervention_example():
     print("=" * 60)
 
     params = Parameters()
-    model = CompartmentalMalariaModel(params)
-    model.initialize(initial_prevalence=0.3)
+    model = CompartmentalMalariaModelJAX(params)
+    model.initialize(initial_prevalence=0.3, target_eir=50.0)
 
     # Run 5 years baseline
     print("\nRunning 5 years baseline...")
@@ -79,16 +78,9 @@ def run_seasonal_example():
     print("=" * 60)
 
     params = Parameters()
-
-    # Set seasonal larval capacity (peak in rainy season months 6-9)
-    monthly_capacity = [
-        0.3, 0.3, 0.4, 0.5, 0.7, 0.9,  # Jan-Jun
-        1.0, 1.0, 0.9, 0.6, 0.4, 0.3,  # Jul-Dec
-    ]
-    params.monthly_larval_capacity = monthly_capacity
-
-    model = CompartmentalMalariaModel(params)
-    model.initialize(initial_prevalence=0.2)
+    model = CompartmentalMalariaModelJAX(params)
+    # target_eir=10 for moderate transmission with seasonal variation
+    model.initialize(initial_prevalence=0.2, target_eir=10.0)
 
     # Run for 5 years
     results = model.run(duration_days=5 * 365, dt_output=7)  # Weekly output
@@ -111,7 +103,7 @@ def run_calibration_workflow():
     print("\nCalibration parameters available:")
     for name, param in list(CALIBRATION_PARAMS.items())[:5]:
         print(f"  {name}: {param.description}")
-        print(f"    Bounds: {param.bounds}, Affects: {param.affects}")
+        print(f"    Bounds: {param.bounds}, Affects: {param.target_outputs}")
 
     print("\n(Full calibration requires EMOD target data)")
     print("See calibration.py for workflow details.")

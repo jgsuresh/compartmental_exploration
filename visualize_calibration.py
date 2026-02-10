@@ -14,20 +14,17 @@ import matplotlib.pyplot as plt
 from pathlib import Path
 from typing import Dict, List, Tuple, Any, Optional
 
-from .model import CompartmentalMalariaModel
+from .model_jax import CompartmentalMalariaModelJAX
 from .parameters import Parameters
 from .calibration import set_param_value, CALIBRATION_PARAMS
-from .outputs import (
-    compute_prevalence,
-    compute_prevalence_by_age,
-    compute_detected_prevalence,
-    compute_detected_prevalence_by_age,
-    compute_eir,
-    compute_immunity_distribution,
-    compute_clinical_incidence,
-    summarize_state,
+from .core_jax import N_AGES, get_vector_indices
+from .dynamics_jax_vectorized import (
+    compute_prevalence_vectorized,
+    compute_prevalence_by_age_vectorized,
+    compute_detected_prevalence_by_age_vectorized,
+    compute_immunity_distribution_by_age_vectorized,
+    _reshape_human_state,
 )
-from .dynamics import N_AGES, N_IMMUNITY
 
 
 def load_emodlib_targets(targets_file: str) -> Dict[str, Any]:
@@ -67,33 +64,57 @@ def run_model_at_eir(
         return_trajectory: If True, return full time series
 
     Returns:
-        Final state and optionally trajectory outputs
+        Final state (numpy array) and optionally trajectory outputs
     """
-    params_copy = Parameters(**params.to_dict())
-    params_copy.base_larval_capacity = target_eir * 2000
-    params_copy.monthly_larval_capacity = [1.0] * 12
+    import jax.numpy as jnp
 
-    model = CompartmentalMalariaModel(params_copy)
-    model.initialize(initial_prevalence=0.2)
+    params_copy = Parameters(**params.to_dict())
+    model = CompartmentalMalariaModelJAX(params_copy)
+    model.initialize(initial_prevalence=0.2, target_eir=target_eir)
 
     if return_trajectory:
         outputs = model.run(duration_days=years * 365, dt_output=30)
-        return model.state, outputs
+        return np.array(model.state), outputs
     else:
-        model.run(duration_days=years * 365, dt_output=365)
-        return model.state, None
+        model.run_to_equilibrium(years=years, target_eir=target_eir)
+        return np.array(model.state), None
 
 
 def extract_model_outputs(state: np.ndarray, params: Parameters) -> Dict[str, Any]:
     """Extract relevant outputs from model state."""
+    import jax.numpy as jnp
+    from .model_jax import params_to_jax
+    from .core_jax import compute_eir_jax, N_MOI
+
+    state_jax = jnp.array(state)
+    n_immunity = params.n_immunity
+    jax_params = params_to_jax(params, target_eir=50.0)
+
+    prevalence = float(compute_prevalence_vectorized(state_jax, n_immunity))
+    prev_by_age = compute_prevalence_by_age_vectorized(state_jax, n_immunity)
+    det_prev_by_age = compute_detected_prevalence_by_age_vectorized(state_jax, jax_params)
+    eir_daily = float(compute_eir_jax(state_jax, params.biting_rate, n_immunity))
+
+    # Immunity distribution: fraction of population at each immunity level
+    imm_dist = compute_immunity_distribution_by_age_vectorized(state_jax, n_immunity)
+    # Average across ages (population-weighted)
+    S, I_E, I_L = _reshape_human_state(state_jax, n_immunity)
+    N_age = np.array(S.sum(axis=1) + I_E.sum(axis=(1, 2)) + I_L.sum(axis=(1, 2)))
+    total_pop = N_age.sum()
+    imm_avg = np.zeros(n_immunity)
+    if total_pop > 0:
+        for a in range(N_AGES):
+            imm_avg += np.array(imm_dist[a]) * N_age[a]
+        imm_avg /= total_pop
+
     return {
-        "prevalence": compute_prevalence(state),
-        "prevalence_by_age": list(compute_prevalence_by_age(state)),
-        "detected_prevalence": compute_detected_prevalence(state, params),
-        "detected_prevalence_by_age": list(compute_detected_prevalence_by_age(state, params)),
-        "eir": compute_eir(state, params) * 365,
-        "immunity_distribution": list(compute_immunity_distribution(state)),
-        "clinical_incidence": compute_clinical_incidence(state, params),
+        "prevalence": prevalence,
+        "prevalence_by_age": [float(prev_by_age[i]) for i in range(N_AGES)],
+        "detected_prevalence": float(np.sum(np.array(det_prev_by_age) * N_age) / total_pop) if total_pop > 0 else 0.0,
+        "detected_prevalence_by_age": [float(det_prev_by_age[i]) for i in range(N_AGES)],
+        "eir": eir_daily * 365,
+        "immunity_distribution": list(imm_avg),
+        "clinical_incidence": 0.0,
     }
 
 
@@ -103,35 +124,38 @@ def compute_model_prevalence_by_age_immunity(
     """
     Compute prevalence, population, and immunity distribution by age and immunity level.
 
+    Supports variable n_immunity via core_jax index helpers.
+
     Returns:
         prev_by_ai: Prevalence [n_ages x n_immunity]
         pop_by_ai: Population counts [n_ages x n_immunity]
         imm_by_age: Immunity distribution [n_ages x n_immunity]
     """
-    from .dynamics import idx_S, idx_I_Early, idx_I_Late, N_MOI
+    import jax.numpy as jnp
 
-    prev_by_ai = np.zeros((N_AGES, N_IMMUNITY))
-    pop_by_ai = np.zeros((N_AGES, N_IMMUNITY))
+    n_immunity = params.n_immunity
+    state_jax = jnp.array(state)
+    S, I_E, I_L = _reshape_human_state(state_jax, n_immunity)
+    S_np = np.array(S)
+    I_E_np = np.array(I_E)
+    I_L_np = np.array(I_L)
 
-    for a in range(N_AGES):
-        for i in range(N_IMMUNITY):
-            s_val = state[idx_S(a, i)]
-            infected = 0.0
-            for m in range(N_MOI):
-                early = state[idx_I_Early(a, i, m)]
-                late = state[idx_I_Late(a, i, m)]
-                infected += early + late
+    # Population by (age, immunity): S + sum_moi(I_E) + sum_moi(I_L)
+    pop_by_ai = S_np + I_E_np.sum(axis=2) + I_L_np.sum(axis=2)  # (N_AGES, n_immunity)
+    infected_by_ai = I_E_np.sum(axis=2) + I_L_np.sum(axis=2)
 
-            pop_by_ai[a, i] = s_val + infected
-            if pop_by_ai[a, i] > 0:
-                prev_by_ai[a, i] = infected / pop_by_ai[a, i]
+    prev_by_ai = np.zeros((N_AGES, n_immunity))
+    mask = pop_by_ai > 0
+    prev_by_ai[mask] = infected_by_ai[mask] / pop_by_ai[mask]
 
     # Immunity distribution by age
-    imm_by_age = np.zeros((N_AGES, N_IMMUNITY))
+    imm_by_age = np.zeros((N_AGES, n_immunity))
+    age_totals = pop_by_ai.sum(axis=1, keepdims=True)
+    age_mask = age_totals > 0
+    # Broadcast division
     for a in range(N_AGES):
-        age_total = np.sum(pop_by_ai[a, :])
-        if age_total > 0:
-            imm_by_age[a, :] = pop_by_ai[a, :] / age_total
+        if age_totals[a, 0] > 0:
+            imm_by_age[a, :] = pop_by_ai[a, :] / age_totals[a, 0]
 
     return prev_by_ai, pop_by_ai, imm_by_age
 

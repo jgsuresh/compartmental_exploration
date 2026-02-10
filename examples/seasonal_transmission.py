@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from compartmental_exploration.model import CompartmentalMalariaModel
+from compartmental_exploration.model_jax import CompartmentalMalariaModelJAX
 from compartmental_exploration.parameters import Parameters
 from compartmental_exploration.emod_interface import SEASONALITY_PROFILES
 
@@ -24,18 +24,22 @@ def run_seasonal_scenarios():
 
     results_all = []
 
+    # Note: The JAX backend uses constant K_L (no time-varying seasonality).
+    # We run each profile at an EIR scaled by the average of its monthly values,
+    # so that profiles with lower average capacity get lower EIR.
+    base_eir = 10.0
+
     print("Running seasonal scenarios...")
     for profile_name in profiles_to_test:
         print(f"  {profile_name}...")
 
         profile = SEASONALITY_PROFILES[profile_name]
+        avg_season = np.mean(profile.monthly_values)
+        target_eir = base_eir * avg_season
 
         params = Parameters()
-        params.base_larval_capacity = 20000
-        params.monthly_larval_capacity = profile.monthly_values
-
-        model = CompartmentalMalariaModel(params)
-        model.initialize(initial_prevalence=0.1)
+        model = CompartmentalMalariaModelJAX(params)
+        model.initialize(initial_prevalence=0.1, target_eir=target_eir)
 
         # Run for 10 years, output weekly for seasonal resolution
         results = model.run(duration_days=10*365, dt_output=7)
