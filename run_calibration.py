@@ -371,23 +371,27 @@ def run_calibration(
             mean_imm_jax, imm_dist_jax, weights_tuple, years, dt,
         )
 
-    # JIT-compiled loss and gradient functions
+    # Single JIT-compiled value_and_grad (one forward + backward pass)
     @jax.jit
-    def loss_fn(y):
-        return objective_unconstrained(y)
+    def value_and_grad_fn(y):
+        return jax.value_and_grad(objective_unconstrained)(y)
 
-    @jax.jit
-    def grad_fn(y):
-        return jax.grad(objective_unconstrained)(y)
-
-    # Track loss history via callback
+    # Cache last loss from objective eval for logging without extra forward pass
     loss_history = []
+    _last_loss = [None]
+
+    def scipy_fun_and_grad(y_np):
+        y = jnp.array(y_np)
+        loss, grad = value_and_grad_fn(y)
+        loss_val = float(loss)
+        _last_loss[0] = loss_val
+        return loss_val, np.array(grad)
 
     def callback(xk):
-        loss_val = float(loss_fn(jnp.array(xk)))
-        loss_history.append(loss_val)
-        if verbose and len(loss_history) % 10 == 0:
-            print(f"  Iter {len(loss_history):4d}: loss={loss_val:.6f}")
+        if _last_loss[0] is not None:
+            loss_history.append(_last_loss[0])
+            if verbose and len(loss_history) % 10 == 0:
+                print(f"  Iter {len(loss_history):4d}: loss={_last_loss[0]:.6f}")
 
     if verbose:
         print(f"\nStarting L-BFGS-B optimization...")
@@ -395,10 +399,10 @@ def run_calibration(
     t_start = time.perf_counter()
 
     result = scipy_minimize(
-        lambda y: float(loss_fn(jnp.array(y))),
+        scipy_fun_and_grad,
         np.array(x0),
         method='L-BFGS-B',
-        jac=lambda y: np.array(grad_fn(jnp.array(y))),
+        jac=True,
         options={'maxiter': n_iterations, 'disp': verbose},
         callback=callback,
     )
