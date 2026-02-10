@@ -67,10 +67,11 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         jax_field="base_clearance_rate",
         index=None,
         lower=1.0/400, upper=1.0/100,
-        default=1.0/200,
+        default=1.0/190,
         description="Intrinsic infection clearance rate (1/duration in days). "
             "Multiplied by immunity_clearance_mult to get effective clearance. "
-            "Increasing shortens infection duration across all immunity levels.",
+            "Default 1/190 from EMOD duration distributions (lowest immunity class). "
+            "Fixed during calibration; not included in default calibration param list.",
     ),
     "immunity_wane_rate": ParamSpec(
         name="immunity_wane_rate",
@@ -157,17 +158,19 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         default=1.0,
         description="Clearance rate multiplier at zero immunity. "
             "Effective clearance = base_clearance_rate * this multiplier. "
-            "Increasing shortens infections for naive individuals.",
+            "Default 1.0 from EMOD duration distributions. "
+            "Fixed during calibration; not included in default calibration param list.",
     ),
     "immunity_clearance_high": ParamSpec(
         name="immunity_clearance_high",
         jax_field="immunity_clearance_high",
         index=-1,
         lower=1.5, upper=5.0,
-        default=3.0,
+        default=2.1,
         description="Clearance rate multiplier at maximum immunity. "
             "Effective clearance = base_clearance_rate * this multiplier. "
-            "Increasing shortens infections for highly immune individuals.",
+            "Default 2.1 from EMOD duration distributions (~90 day duration). "
+            "Fixed during calibration; not included in default calibration param list.",
     ),
 
     # infectiousness_early: linear from high (low immunity) to low (high immunity)
@@ -359,7 +362,7 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
 # Parameter groups for convenient selection (updated for functional params)
 IMMUNITY_PARAMS = [
     "immunity_protection_max", "immunity_protection_rate",
-    "immunity_clearance_low", "immunity_clearance_high",
+    # immunity_clearance_low, immunity_clearance_high fixed from EMOD data
     "immunity_wane_rate", "immunity_build_rate", "immunity_build_saturation",
 ]
 
@@ -639,7 +642,7 @@ def update_jax_params(
             immunity_protection_max=get_val('immunity_protection_max', 0.7),
             immunity_protection_rate=get_val('immunity_protection_rate', 3.0),
             immunity_clearance_low=get_val('immunity_clearance_low', 1.0),
-            immunity_clearance_high=get_val('immunity_clearance_high', 3.0),
+            immunity_clearance_high=get_val('immunity_clearance_high', 2.1),
             infectiousness_early_low=get_val('infectiousness_early_low', 0.7),
             infectiousness_early_high=get_val('infectiousness_early_high', 0.2),
             infectiousness_late_low=get_val('infectiousness_late_low', 0.3),
@@ -1046,14 +1049,17 @@ def calibrate_with_autodiff(
     # (no feedback to EIR), so they're excluded from calibration defaults.
     if param_names is None:
         param_names = [
-            # Immunity protection & clearance (7)
+            # Immunity protection (4)
             "immunity_protection_max", "immunity_protection_rate",
-            "immunity_clearance_low", "immunity_clearance_high",
             "immunity_wane_rate", "immunity_build_rate", "immunity_build_saturation",
             # Immunity building by MOI (2) - moi_immunity_mult_0 fixed at 1.0
             "moi_immunity_mult_1", "moi_immunity_mult_2",
-            # Base clearance (1)
-            "base_clearance_rate",
+            # Clearance params fixed from EMOD duration data:
+            #   base_clearance_rate, immunity_clearance_low, immunity_clearance_high
+            # Stage transition (1)
+            "early_to_late_rate",
+            # Transmission (1)
+            "vector_to_human_prob",
             # RDT Detection (4)
             "detection_early_low", "detection_early_high",
             "detection_late_low", "detection_late_high",
@@ -1282,14 +1288,17 @@ def calibrate_with_restarts(
     # (no feedback to EIR), so they're excluded from calibration defaults.
     if param_names is None:
         param_names = [
-            # Immunity protection & clearance (7)
+            # Immunity protection (4)
             "immunity_protection_max", "immunity_protection_rate",
-            "immunity_clearance_low", "immunity_clearance_high",
             "immunity_wane_rate", "immunity_build_rate", "immunity_build_saturation",
             # Immunity building by MOI (2) - moi_immunity_mult_0 fixed at 1.0
             "moi_immunity_mult_1", "moi_immunity_mult_2",
-            # Base clearance (1)
-            "base_clearance_rate",
+            # Clearance params fixed from EMOD duration data:
+            #   base_clearance_rate, immunity_clearance_low, immunity_clearance_high
+            # Stage transition (1)
+            "early_to_late_rate",
+            # Transmission (1)
+            "vector_to_human_prob",
             # RDT Detection (4)
             "detection_early_low", "detection_early_high",
             "detection_late_low", "detection_late_high",

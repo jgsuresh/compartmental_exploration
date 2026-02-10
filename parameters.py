@@ -35,8 +35,9 @@ class Parameters:
     immunity_protection_rate: float = 3.0  # Saturation rate
 
     # immunity_clearance_mult: linear interpolation from low to high
+    # Values derived from EMOD infection duration distributions by immunity level
     immunity_clearance_low: float = 1.0
-    immunity_clearance_high: float = 3.0
+    immunity_clearance_high: float = 2.1
 
     # infectiousness: linear interpolation from high (at low immunity) to low (at high immunity)
     infectiousness_early_low: float = 0.7  # Value at lowest immunity
@@ -83,7 +84,7 @@ class Parameters:
     # Input EIR mode: when > 0, directly sets force of infection instead of using vector dynamics
     input_eir: float = 0.0  # Annual input EIR (infectious bites/person/year); 0 = use vector dynamics
     # Base clearance rate for single infection (per day)
-    base_clearance_rate: float = 1.0 / 200  # ~200 day duration without immunity
+    base_clearance_rate: float = 1.0 / 190  # ~190 day duration at lowest immunity (from EMOD)
 
     # --- Early/Late infection stages ---
     # Early stage: acute phase with higher parasite density
