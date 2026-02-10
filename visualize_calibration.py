@@ -1,513 +1,278 @@
 """
-Visualization script for comparing compartmental model outputs with emodlib targets.
+Visualization of calibration results vs emodlib targets.
 
-Creates plots showing:
-1. EIR-Prevalence curves
-2. Prevalence by age (per EIR scenario)
-3. Immunity distribution by age
-4. Model trajectory during equilibration
+Creates a 2x2 figure:
+1. EIR-Prevalence curves (true + RDT, targets vs baseline vs calibrated)
+2. Prevalence by age (grouped bars per EIR scenario)
+3. Mean immunity by age (lines per EIR scenario, target vs calibrated)
+4. Loss history (loss vs iteration)
+
+Usage:
+    python -m compartmental_exploration.visualize_calibration [--targets] [--calib] [--output]
 """
 
 import json
 import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
-from typing import Dict, List, Tuple, Any, Optional
+from typing import Dict, Any, Optional
 
-from .model_jax import CompartmentalMalariaModelJAX
 from .parameters import Parameters
-from .calibration import set_param_value, CALIBRATION_PARAMS
-from .core_jax import N_AGES, get_vector_indices
-from .dynamics_jax_vectorized import (
-    compute_prevalence_vectorized,
-    compute_prevalence_by_age_vectorized,
-    compute_detected_prevalence_by_age_vectorized,
-    compute_immunity_distribution_by_age_vectorized,
-    _reshape_human_state,
+from .run_calibration import (
+    load_targets,
+    targets_to_arrays,
+    run_model_at_eir,
+    apply_calibrated_params,
 )
+from .calibration_autodiff import DEFAULT_PARAM_SPECS
 
 
-def load_emodlib_targets(targets_file: str) -> Dict[str, Any]:
-    """Load emodlib targets from JSON file."""
-    with open(targets_file, 'r') as f:
-        return json.load(f)
+def _resolve_path(user_path: str, default_filename: str) -> Path:
+    """Resolve a file path, searching cwd then script dir."""
+    p = Path(user_path)
+    if p.exists():
+        return p
+    # Try relative to cwd
+    cwd_path = Path.cwd() / user_path
+    if cwd_path.exists():
+        return cwd_path
+    # Try relative to script dir
+    script_path = Path(__file__).parent / user_path
+    if script_path.exists():
+        return script_path
+    # Try default filename relative to script dir
+    default_path = Path(__file__).parent / default_filename
+    if default_path.exists():
+        return default_path
+    # Return original for error message
+    return p
 
 
-def load_calibration_results(results_file: str) -> Dict[str, Any]:
-    """Load calibration results from JSON file."""
-    with open(results_file, 'r') as f:
-        return json.load(f)
+def load_calibration_results(calib_file: str) -> Dict[str, Any]:
+    """Load calibration results from new-format JSON.
 
-
-def create_calibrated_params(calib_results: Dict[str, Any]) -> Parameters:
-    """Create Parameters object with calibrated values."""
-    params = Parameters()
-    for name, value in calib_results.get("parameters", {}).items():
-        if name in CALIBRATION_PARAMS:
-            set_param_value(params, CALIBRATION_PARAMS[name].attr_path, value)
-    return params
-
-
-def run_model_at_eir(
-    params: Parameters,
-    target_eir: float,
-    years: int = 30,
-    return_trajectory: bool = False
-) -> Tuple[np.ndarray, Optional[Dict[str, np.ndarray]]]:
+    Expected keys: calibrated_parameters, loss_history,
+    baseline_metrics, post_calibration_metrics, settings.
     """
-    Run compartmental model to equilibrium at specified EIR.
+    with open(calib_file, 'r') as f:
+        data = json.load(f)
 
-    Args:
-        params: Model parameters
-        target_eir: Target annual EIR
-        years: Years to run
-        return_trajectory: If True, return full time series
+    # Support both new format (calibrated_parameters) and old (parameters)
+    if "calibrated_parameters" not in data and "parameters" in data:
+        data["calibrated_parameters"] = data["parameters"]
 
-    Returns:
-        Final state (numpy array) and optionally trajectory outputs
-    """
-    import jax.numpy as jnp
-
-    params_copy = Parameters(**params.to_dict())
-    model = CompartmentalMalariaModelJAX(params_copy)
-    model.initialize(initial_prevalence=0.2, target_eir=target_eir)
-
-    if return_trajectory:
-        outputs = model.run(duration_days=years * 365, dt_output=30)
-        return np.array(model.state), outputs
-    else:
-        model.run_to_equilibrium(years=years, target_eir=target_eir)
-        return np.array(model.state), None
+    return data
 
 
-def extract_model_outputs(state: np.ndarray, params: Parameters) -> Dict[str, Any]:
-    """Extract relevant outputs from model state."""
-    import jax.numpy as jnp
-    from .model_jax import params_to_jax
-    from .core_jax import compute_eir_jax, N_MOI
+def plot_eir_prevalence(ax, targets: Dict[str, np.ndarray],
+                        baseline_params: Parameters,
+                        calibrated_params: Parameters) -> None:
+    """Panel 1: EIR-Prevalence curves (true + RDT)."""
+    eirs = targets["eirs"]
 
-    state_jax = jnp.array(state)
-    n_immunity = params.n_immunity
-    jax_params = params_to_jax(params, target_eir=50.0)
+    # Target scatter
+    for i, eir in enumerate(eirs):
+        true_prev = np.mean(targets["true_prev"][i])
+        rdt_prev = np.mean(targets["rdt_prev"][i])
+        kw = {}
+        if i == 0:
+            kw = {"label": "Target: True prev"}
+        ax.scatter(eir, true_prev, s=80, marker='o', c='blue', zorder=5, **kw)
+        kw = {}
+        if i == 0:
+            kw = {"label": "Target: RDT prev"}
+        ax.scatter(eir, rdt_prev, s=80, marker='s', c='green', zorder=5, **kw)
 
-    prevalence = float(compute_prevalence_vectorized(state_jax, n_immunity))
-    prev_by_age = compute_prevalence_by_age_vectorized(state_jax, n_immunity)
-    det_prev_by_age = compute_detected_prevalence_by_age_vectorized(state_jax, jax_params)
-    eir_daily = float(compute_eir_jax(state_jax, params.biting_rate, n_immunity))
+    # Model curves (run at target EIRs + some extras for smooth line)
+    eir_range = sorted(set(list(eirs) + [1, 2, 5, 10, 20, 50, 100, 200, 400]))
 
-    # Immunity distribution: fraction of population at each immunity level
-    imm_dist = compute_immunity_distribution_by_age_vectorized(state_jax, n_immunity)
-    # Average across ages (population-weighted)
-    S, I_E, I_L = _reshape_human_state(state_jax, n_immunity)
-    N_age = np.array(S.sum(axis=1) + I_E.sum(axis=(1, 2)) + I_L.sum(axis=(1, 2)))
-    total_pop = N_age.sum()
-    imm_avg = np.zeros(n_immunity)
-    if total_pop > 0:
-        for a in range(N_AGES):
-            imm_avg += np.array(imm_dist[a]) * N_age[a]
-        imm_avg /= total_pop
+    for params, style, label_suffix in [
+        (baseline_params, '--', 'Baseline'),
+        (calibrated_params, '-', 'Calibrated'),
+    ]:
+        model_eirs = []
+        model_true = []
+        model_rdt = []
+        for eir in eir_range:
+            try:
+                out = run_model_at_eir(params, float(eir))
+                model_eirs.append(eir)
+                model_true.append(np.mean(out["true_prevalence_by_age"]))
+                model_rdt.append(np.mean(out["rdt_prevalence_by_age"]))
+            except Exception as e:
+                print(f"  Warning: EIR {eir} failed: {e}")
 
-    return {
-        "prevalence": prevalence,
-        "prevalence_by_age": [float(prev_by_age[i]) for i in range(N_AGES)],
-        "detected_prevalence": float(np.sum(np.array(det_prev_by_age) * N_age) / total_pop) if total_pop > 0 else 0.0,
-        "detected_prevalence_by_age": [float(det_prev_by_age[i]) for i in range(N_AGES)],
-        "eir": eir_daily * 365,
-        "immunity_distribution": list(imm_avg),
-        "clinical_incidence": 0.0,
-    }
-
-
-def compute_model_prevalence_by_age_immunity(
-    state: np.ndarray, params: Parameters
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Compute prevalence, population, and immunity distribution by age and immunity level.
-
-    Supports variable n_immunity via core_jax index helpers.
-
-    Returns:
-        prev_by_ai: Prevalence [n_ages x n_immunity]
-        pop_by_ai: Population counts [n_ages x n_immunity]
-        imm_by_age: Immunity distribution [n_ages x n_immunity]
-    """
-    import jax.numpy as jnp
-
-    n_immunity = params.n_immunity
-    state_jax = jnp.array(state)
-    S, I_E, I_L = _reshape_human_state(state_jax, n_immunity)
-    S_np = np.array(S)
-    I_E_np = np.array(I_E)
-    I_L_np = np.array(I_L)
-
-    # Population by (age, immunity): S + sum_moi(I_E) + sum_moi(I_L)
-    pop_by_ai = S_np + I_E_np.sum(axis=2) + I_L_np.sum(axis=2)  # (N_AGES, n_immunity)
-    infected_by_ai = I_E_np.sum(axis=2) + I_L_np.sum(axis=2)
-
-    prev_by_ai = np.zeros((N_AGES, n_immunity))
-    mask = pop_by_ai > 0
-    prev_by_ai[mask] = infected_by_ai[mask] / pop_by_ai[mask]
-
-    # Immunity distribution by age
-    imm_by_age = np.zeros((N_AGES, n_immunity))
-    age_totals = pop_by_ai.sum(axis=1, keepdims=True)
-    age_mask = age_totals > 0
-    # Broadcast division
-    for a in range(N_AGES):
-        if age_totals[a, 0] > 0:
-            imm_by_age[a, :] = pop_by_ai[a, :] / age_totals[a, 0]
-
-    return prev_by_ai, pop_by_ai, imm_by_age
-
-
-def plot_eir_prevalence_curve(
-    targets: Dict[str, Any],
-    params: Parameters,
-    ax: plt.Axes,
-    eir_range: Optional[List[float]] = None
-) -> None:
-    """Plot EIR-prevalence curve comparing emodlib targets and model predictions."""
-    if eir_range is None:
-        eir_range = [1, 2, 5, 10, 20, 50, 100, 200]
-
-    # Extract target points
-    target_eirs = []
-    target_prevs = []
-    target_rdt_prevs = []
-    target_clin_prevs = []
-
-    for scenario_name, data in targets.items():
-        eir = data["overall"]["annual_eir"]
-        target_eirs.append(eir)
-        target_prevs.append(data["overall"]["prevalence"])
-        target_rdt_prevs.append(data["overall"]["rdt_prevalence"])
-        target_clin_prevs.append(data["overall"]["clinical_prevalence"])
-
-    # Run model at various EIR levels
-    model_eirs = []
-    model_prevs = []
-    model_rdt_prevs = []
-
-    for target_eir in eir_range:
-        try:
-            state, _ = run_model_at_eir(params, target_eir, years=30)
-            outputs = extract_model_outputs(state, params)
-            model_eirs.append(outputs["eir"])
-            model_prevs.append(outputs["prevalence"])
-            model_rdt_prevs.append(outputs["detected_prevalence"])
-        except Exception as e:
-            print(f"Error at EIR {target_eir}: {e}")
-
-    # Plot
-    ax.scatter(target_eirs, target_prevs, s=100, marker='o', c='blue',
-               label='emodlib: True prevalence', zorder=5)
-    ax.scatter(target_eirs, target_rdt_prevs, s=100, marker='s', c='green',
-               label='emodlib: RDT+ prevalence', zorder=5)
-    ax.scatter(target_eirs, target_clin_prevs, s=100, marker='^', c='red',
-               label='emodlib: Clinical prevalence', zorder=5)
-
-    if model_eirs:
-        ax.plot(model_eirs, model_prevs, 'b-', linewidth=2,
-                label='Model: True prevalence')
-        ax.plot(model_eirs, model_rdt_prevs, 'g--', linewidth=2,
-                label='Model: RDT+ prevalence')
+        if model_eirs:
+            ax.plot(model_eirs, model_true, f'b{style}', linewidth=2,
+                    label=f'{label_suffix}: True prev')
+            ax.plot(model_eirs, model_rdt, f'g{style}', linewidth=2,
+                    label=f'{label_suffix}: RDT prev')
 
     ax.set_xscale('log')
-    ax.set_xlabel('Annual EIR (log scale)', fontsize=11)
-    ax.set_ylabel('Prevalence', fontsize=11)
-    ax.set_title('EIR-Prevalence Relationship', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=9, loc='lower right')
+    ax.set_xlabel('Annual EIR (log scale)')
+    ax.set_ylabel('Prevalence (age-averaged)')
+    ax.set_title('EIR-Prevalence Relationship', fontweight='bold')
+    ax.legend(fontsize=7, loc='lower right')
     ax.set_ylim(0, 1.05)
     ax.grid(True, alpha=0.3)
 
 
-def plot_prevalence_by_age(
-    targets: Dict[str, Any],
-    params: Parameters,
-    axes: List[plt.Axes]
-) -> None:
-    """Plot prevalence by age for each EIR scenario."""
-    age_labels = ['0-5', '5-15', '15-50', '50+']
-    x = np.arange(len(age_labels))
-    width = 0.25
+def plot_prevalence_by_age(ax, targets: Dict[str, np.ndarray],
+                           calibrated_params: Parameters) -> None:
+    """Panel 2: Prevalence by age, grouped bars per EIR scenario."""
+    eirs = targets["eirs"]
+    n_scenarios = len(eirs)
+    age_labels = ['<5', '5-15', '15-50', '50+']
+    n_ages = 4
 
-    for idx, (scenario_name, data) in enumerate(targets.items()):
-        if idx >= len(axes):
-            break
+    # Layout: group by age, sub-grouped by EIR scenario
+    # For each EIR: 4 bars (target true, calib true, target RDT, calib RDT)
+    bar_width = 0.18
+    colors_true = plt.cm.Blues(np.linspace(0.4, 0.9, n_scenarios))
+    colors_rdt = plt.cm.Greens(np.linspace(0.4, 0.9, n_scenarios))
 
-        ax = axes[idx]
-        eir = data["overall"]["annual_eir"]
+    x = np.arange(n_ages)
+    group_width = (n_scenarios * 2 + 1) * bar_width
 
-        # Extract emodlib targets (weighted average across immunity levels)
-        pop_by_ai = np.array(data["population_by_age_imm"])
-        true_prev_by_ai = np.array(data["true_prevalence"])
-        rdt_prev_by_ai = np.array(data["rdt_prevalence"])
+    for i, eir in enumerate(eirs):
+        out = run_model_at_eir(calibrated_params, float(eir))
 
-        emod_true = []
-        emod_rdt = []
-        for a in range(4):
-            total_pop = np.sum(pop_by_ai[a])
-            if total_pop > 0:
-                emod_true.append(np.sum(true_prev_by_ai[a] * pop_by_ai[a]) / total_pop)
-                emod_rdt.append(np.sum(rdt_prev_by_ai[a] * pop_by_ai[a]) / total_pop)
-            else:
-                emod_true.append(0)
-                emod_rdt.append(0)
+        # Target bars
+        offset_t = (i - n_scenarios / 2) * bar_width
+        label_t = f'Target EIR={eir:.0f}' if i < 3 else None
+        ax.bar(x + offset_t, targets["true_prev"][i], bar_width * 0.9,
+               color=colors_true[i], alpha=0.8, label=label_t)
 
-        # Run model
-        try:
-            state, _ = run_model_at_eir(params, eir, years=30)
-            outputs = extract_model_outputs(state, params)
-            model_true = outputs["prevalence_by_age"]
-            model_rdt = outputs["detected_prevalence_by_age"]
-        except Exception as e:
-            print(f"Error for scenario {scenario_name}: {e}")
-            model_true = [0] * 4
-            model_rdt = [0] * 4
+        # Calibrated bars (hatched)
+        offset_c = offset_t + n_scenarios * bar_width
+        label_c = f'Calib EIR={eir:.0f}' if i < 3 else None
+        ax.bar(x + offset_c, out["true_prevalence_by_age"], bar_width * 0.9,
+               color=colors_true[i], alpha=0.4, hatch='//', label=label_c)
 
-        # Plot bars
-        ax.bar(x - width, emod_true, width, label='emodlib True', color='blue', alpha=0.7)
-        ax.bar(x, model_true, width, label='Model True', color='blue', alpha=0.3, hatch='//')
-        ax.bar(x + width, emod_rdt, width, label='emodlib RDT+', color='green', alpha=0.7)
-        # Use hatched bars for model RDT to avoid crowding
-
-        ax.set_ylabel('Prevalence', fontsize=10)
-        ax.set_title(f'EIR = {eir:.0f}', fontsize=11, fontweight='bold')
-        ax.set_xticks(x)
-        ax.set_xticklabels(age_labels, fontsize=9)
-        ax.set_ylim(0, 1.1)
-        ax.legend(fontsize=8, loc='upper right')
-        ax.grid(True, alpha=0.3, axis='y')
-
-
-def plot_immunity_by_age(
-    targets: Dict[str, Any],
-    params: Parameters,
-    axes: List[plt.Axes]
-) -> None:
-    """Plot immunity distribution by age comparing emodlib and model."""
-    age_labels = ['0-5', '5-15', '15-50', '50+']
-    imm_labels = ['Low', 'Medium', 'High']
-    colors = ['#ff6b6b', '#ffd93d', '#6bcb77']
-
-    for idx, (scenario_name, data) in enumerate(targets.items()):
-        if idx >= len(axes):
-            break
-
-        ax = axes[idx]
-        eir = data["overall"]["annual_eir"]
-
-        # Extract emodlib immunity distribution by age
-        emod_imm = np.array(data["immunity_distribution"])  # [4 ages x 3 imm]
-
-        # Run model and get immunity distribution
-        try:
-            state, _ = run_model_at_eir(params, eir, years=30)
-            _, _, model_imm = compute_model_prevalence_by_age_immunity(state, params)
-        except Exception as e:
-            print(f"Error for scenario {scenario_name}: {e}")
-            model_imm = np.zeros((4, 3))
-
-        x = np.arange(len(age_labels))
-        width = 0.35
-
-        # Stacked bar for emodlib
-        bottom_emod = np.zeros(4)
-        bottom_model = np.zeros(4)
-
-        for i, (imm_label, color) in enumerate(zip(imm_labels, colors)):
-            # emodlib bars
-            ax.bar(x - width/2, emod_imm[:, i], width, bottom=bottom_emod,
-                   label=f'emodlib {imm_label}' if idx == 0 else '', color=color, alpha=0.8)
-            bottom_emod += emod_imm[:, i]
-
-            # Model bars
-            ax.bar(x + width/2, model_imm[:, i], width, bottom=bottom_model,
-                   label=f'Model {imm_label}' if idx == 0 else '', color=color,
-                   alpha=0.4, hatch='//')
-            bottom_model += model_imm[:, i]
-
-        ax.set_ylabel('Fraction', fontsize=10)
-        ax.set_title(f'Immunity Distribution (EIR={eir:.0f})', fontsize=11, fontweight='bold')
-        ax.set_xticks(x)
-        ax.set_xticklabels(age_labels, fontsize=9)
-        ax.set_ylim(0, 1.05)
-        if idx == 0:
-            ax.legend(fontsize=7, loc='upper left', ncol=2)
-        ax.grid(True, alpha=0.3, axis='y')
-
-
-def plot_model_trajectory(
-    params: Parameters,
-    target_eir: float,
-    ax: plt.Axes,
-    years: int = 30
-) -> None:
-    """Plot model trajectory during equilibration."""
-    state, outputs = run_model_at_eir(params, target_eir, years=years, return_trajectory=True)
-
-    if outputs is None:
-        ax.text(0.5, 0.5, 'No trajectory data', ha='center', va='center', transform=ax.transAxes)
-        return
-
-    time_years = outputs["time"] / 365
-
-    ax.plot(time_years, outputs["prevalence"], 'b-', linewidth=2, label='True prevalence')
-    ax.plot(time_years, outputs["detected_prevalence"], 'g--', linewidth=2, label='RDT+ prevalence')
-    ax.plot(time_years, outputs["clinical_prevalence"], 'r:', linewidth=2, label='Clinical prevalence')
-
-    ax.set_xlabel('Years', fontsize=11)
-    ax.set_ylabel('Prevalence', fontsize=11)
-    ax.set_title(f'Model Equilibration (target EIR={target_eir:.0f})', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=9, loc='right')
-    ax.set_ylim(0, 1.05)
-    ax.grid(True, alpha=0.3)
-
-    # Add annotation for final values
-    final_prev = outputs["prevalence"][-1]
-    final_eir = outputs["eir"][-1] * 365
-    ax.annotate(f'Final: {final_prev:.2f}\nEIR: {final_eir:.1f}',
-                xy=(time_years[-1], final_prev), xytext=(time_years[-1]-5, final_prev+0.1),
-                fontsize=9, ha='right',
-                arrowprops=dict(arrowstyle='->', color='gray'))
-
-
-def plot_residuals(
-    targets: Dict[str, Any],
-    params: Parameters,
-    ax: plt.Axes
-) -> None:
-    """Plot residuals (emodlib - model) for key outputs."""
-    residuals_prev = []
-    residuals_rdt = []
-    eirs = []
-
-    for scenario_name, data in targets.items():
-        eir = data["overall"]["annual_eir"]
-        eirs.append(eir)
-
-        target_prev = data["overall"]["prevalence"]
-        target_rdt = data["overall"]["rdt_prevalence"]
-
-        try:
-            state, _ = run_model_at_eir(params, eir, years=30)
-            outputs = extract_model_outputs(state, params)
-            residuals_prev.append(target_prev - outputs["prevalence"])
-            residuals_rdt.append(target_rdt - outputs["detected_prevalence"])
-        except:
-            residuals_prev.append(0)
-            residuals_rdt.append(0)
-
-    x = np.arange(len(eirs))
-    width = 0.35
-
-    ax.bar(x - width/2, residuals_prev, width, label='True prevalence', color='blue', alpha=0.7)
-    ax.bar(x + width/2, residuals_rdt, width, label='RDT+ prevalence', color='green', alpha=0.7)
-
-    ax.axhline(y=0, color='black', linestyle='-', linewidth=0.5)
-    ax.set_xlabel('EIR Scenario', fontsize=11)
-    ax.set_ylabel('Residual (emodlib - model)', fontsize=11)
-    ax.set_title('Model Residuals by Scenario', fontsize=12, fontweight='bold')
-    ax.set_xticks(x)
-    ax.set_xticklabels([f'EIR={e:.0f}' for e in eirs], fontsize=9)
-    ax.legend(fontsize=9)
+    ax.set_xticks(x + (n_scenarios - 1) * bar_width / 2)
+    ax.set_xticklabels(age_labels)
+    ax.set_ylabel('True Prevalence')
+    ax.set_title('Prevalence by Age Group', fontweight='bold')
+    ax.legend(fontsize=6, loc='upper right', ncol=2)
+    ax.set_ylim(0, 1.1)
     ax.grid(True, alpha=0.3, axis='y')
 
 
-def generate_validation_plots(
-    targets_file: str,
-    calib_file: str,
-    output_file: str,
-    compare_default: bool = True
-) -> None:
-    """
-    Generate comprehensive validation plots.
+def plot_mean_immunity_by_age(ax, targets: Dict[str, np.ndarray],
+                              calibrated_params: Parameters) -> None:
+    """Panel 3: Mean immunity by age, lines per EIR scenario."""
+    eirs = targets["eirs"]
+    age_labels = ['<5', '5-15', '15-50', '50+']
+    x = np.arange(4)
+    cmap = plt.cm.viridis(np.linspace(0.2, 0.9, len(eirs)))
 
-    Args:
-        targets_file: Path to emodlib targets JSON
-        calib_file: Path to calibration results JSON
-        output_file: Path to save output figure
-        compare_default: If True, also show default (uncalibrated) model
-    """
-    # Load data
-    targets = load_emodlib_targets(targets_file)
+    for i, eir in enumerate(eirs):
+        color = cmap[i]
+        # Target (solid)
+        ax.plot(x, targets["mean_immunity"][i], 'o-', color=color, linewidth=2,
+                markersize=6, label=f'Target EIR={eir:.0f}')
+        # Calibrated model (dashed)
+        out = run_model_at_eir(calibrated_params, float(eir))
+        ax.plot(x, out["mean_immunity_by_age"], 's--', color=color, linewidth=2,
+                markersize=5, alpha=0.7, label=f'Calib EIR={eir:.0f}')
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(age_labels)
+    ax.set_ylabel('Mean Immunity (normalized)')
+    ax.set_title('Mean Immunity by Age', fontweight='bold')
+    ax.legend(fontsize=6, loc='upper left', ncol=2)
+    ax.set_ylim(0, None)
+    ax.grid(True, alpha=0.3)
+
+
+def plot_loss_history(ax, loss_history: list) -> None:
+    """Panel 4: Loss vs iteration."""
+    if not loss_history:
+        ax.text(0.5, 0.5, 'No loss history available',
+                ha='center', va='center', transform=ax.transAxes)
+        return
+
+    iterations = np.arange(1, len(loss_history) + 1)
+    ax.plot(iterations, loss_history, 'b-', linewidth=1.5)
+    ax.set_xlabel('Iteration')
+    ax.set_ylabel('Loss')
+    ax.set_title('Calibration Loss History', fontweight='bold')
+    ax.set_yscale('log')
+    ax.grid(True, alpha=0.3)
+
+    # Annotate final loss
+    final_loss = loss_history[-1]
+    ax.annotate(f'Final: {final_loss:.6f}',
+                xy=(len(loss_history), final_loss),
+                xytext=(len(loss_history) * 0.6, final_loss * 2),
+                fontsize=9, ha='center',
+                arrowprops=dict(arrowstyle='->', color='gray'))
+
+
+def generate_validation_plots(targets_file: str, calib_file: str,
+                              output_file: str) -> None:
+    """Generate 2x2 validation figure."""
+    # Load targets
+    scenarios, metadata = load_targets(targets_file)
+    targets = targets_to_arrays(scenarios)
+    print(f"Loaded {len(targets['eirs'])} EIR levels: {list(targets['eirs'])}")
+
+    # Load calibration results
     calib_results = load_calibration_results(calib_file)
+    calibrated = calib_results["calibrated_parameters"]
+    loss_history = calib_results.get("loss_history", [])
+    print(f"Loaded {len(calibrated)} calibrated parameters")
 
-    # Create calibrated parameters
-    params = create_calibrated_params(calib_results)
+    # Build baseline and calibrated parameter sets
+    baseline_params = Parameters()
+    calibrated_params = apply_calibrated_params(baseline_params, calibrated)
 
-    # Count scenarios
-    n_scenarios = len(targets)
+    # Create 2x2 figure
+    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
 
-    # Create figure with subplots
-    fig = plt.figure(figsize=(16, 14))
-
-    # Layout:
-    # Row 1: EIR-Prevalence curve (spans 2 cols), Residuals
-    # Row 2: Prevalence by age (3 scenarios)
-    # Row 3: Immunity by age (3 scenarios)
-    # Row 4: Model trajectories (3 scenarios)
-
-    # Row 1
-    ax_eir = fig.add_subplot(4, 3, (1, 2))
-    ax_resid = fig.add_subplot(4, 3, 3)
-
-    # Row 2
-    ax_prev = [fig.add_subplot(4, 3, i) for i in range(4, 7)]
-
-    # Row 3
-    ax_imm = [fig.add_subplot(4, 3, i) for i in range(7, 10)]
-
-    # Row 4
-    ax_traj = [fig.add_subplot(4, 3, i) for i in range(10, 13)]
-
-    print("Plotting EIR-Prevalence curve...")
-    plot_eir_prevalence_curve(targets, params, ax_eir)
-
-    print("Plotting residuals...")
-    plot_residuals(targets, params, ax_resid)
+    print("Plotting EIR-Prevalence curves...")
+    plot_eir_prevalence(axes[0, 0], targets, baseline_params, calibrated_params)
 
     print("Plotting prevalence by age...")
-    plot_prevalence_by_age(targets, params, ax_prev)
+    plot_prevalence_by_age(axes[0, 1], targets, calibrated_params)
 
-    print("Plotting immunity distribution by age...")
-    plot_immunity_by_age(targets, params, ax_imm)
+    print("Plotting mean immunity by age...")
+    plot_mean_immunity_by_age(axes[1, 0], targets, calibrated_params)
 
-    print("Plotting model trajectories...")
-    eirs = [data["overall"]["annual_eir"] for data in targets.values()]
-    for idx, eir in enumerate(eirs[:3]):
-        plot_model_trajectory(params, eir, ax_traj[idx])
+    print("Plotting loss history...")
+    plot_loss_history(axes[1, 1], loss_history)
 
-    # Add overall title
-    fig.suptitle('Compartmental Model Calibration Validation', fontsize=14, fontweight='bold', y=0.98)
+    # Suptitle
+    fig.suptitle('Calibration Validation', fontsize=14, fontweight='bold', y=0.98)
 
-    # Add calibration summary text
-    calib_text = f"Calibrated parameters:\n"
-    for name, value in calib_results.get("parameters", {}).items():
-        calib_text += f"  {name}: {value:.4f}\n"
-    calib_text += f"Objective: {calib_results.get('objective', 'N/A'):.4f}"
+    # Parameter summary text
+    calib_text = "Calibrated parameters:\n"
+    for name, value in calibrated.items():
+        spec = DEFAULT_PARAM_SPECS.get(name)
+        default_str = f" (def={spec.default:.4f})" if spec else ""
+        calib_text += f"  {name}: {value:.4f}{default_str}\n"
 
-    fig.text(0.02, 0.02, calib_text, fontsize=8, family='monospace',
-             verticalalignment='bottom', bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
+    fig.text(0.01, 0.01, calib_text, fontsize=6, family='monospace',
+             verticalalignment='bottom',
+             bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
 
     plt.tight_layout(rect=[0, 0.08, 1, 0.96])
 
     # Save
-    print(f"Saving to {output_file}...")
+    Path(output_file).parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(output_file, dpi=150, bbox_inches='tight')
     plt.close()
-
-    print(f"Validation plots saved to: {output_file}")
+    print(f"Saved to: {output_file}")
 
 
 def main():
-    """Main entry point."""
     import argparse
 
-    parser = argparse.ArgumentParser(description='Visualize calibration results')
+    parser = argparse.ArgumentParser(
+        description='Visualize calibration results vs emodlib targets')
     parser.add_argument('--targets', type=str,
-                        default='calibration_targets/all_targets.json',
-                        help='Path to emodlib targets file')
+                        default='emod_targets_age_biting.json',
+                        help='Path to targets file')
     parser.add_argument('--calib', type=str,
                         default='calibration_output/calibration_results.json',
                         help='Path to calibration results file')
@@ -517,20 +282,20 @@ def main():
 
     args = parser.parse_args()
 
-    # Get absolute paths relative to this file
-    base_dir = Path(__file__).parent
-    targets_file = base_dir / args.targets
-    calib_file = base_dir / args.calib
-    output_file = base_dir / args.output
+    targets_file = str(_resolve_path(args.targets, 'emod_targets_age_biting.json'))
+    calib_file = str(_resolve_path(args.calib, 'calibration_output/calibration_results.json'))
 
-    # Ensure output directory exists
-    output_file.parent.mkdir(parents=True, exist_ok=True)
+    # Resolve output path relative to script dir (keep everything in package)
+    output_path = Path(args.output)
+    if not output_path.is_absolute():
+        output_path = Path(__file__).parent / output_path
+    output_file = str(output_path)
 
-    generate_validation_plots(
-        str(targets_file),
-        str(calib_file),
-        str(output_file)
-    )
+    print(f"Targets: {targets_file}")
+    print(f"Calibration: {calib_file}")
+    print(f"Output: {output_file}")
+
+    generate_validation_plots(targets_file, calib_file, output_file)
 
 
 if __name__ == "__main__":
