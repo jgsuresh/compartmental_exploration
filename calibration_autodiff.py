@@ -47,6 +47,7 @@ class ParamSpec(NamedTuple):
     lower: float
     upper: float
     default: float
+    description: str = ""
 
 
 # Default calibration parameter specifications
@@ -67,6 +68,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=None,
         lower=1.0/400, upper=1.0/100,
         default=1.0/200,
+        description="Intrinsic infection clearance rate (1/duration in days). "
+            "Multiplied by immunity_clearance_mult to get effective clearance. "
+            "Increasing shortens infection duration across all immunity levels.",
     ),
     "immunity_wane_rate": ParamSpec(
         name="immunity_wane_rate",
@@ -74,6 +78,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=None,
         lower=1.0/(10*365), upper=1.0/(2*365),
         default=1.0/(5*365),
+        description="Rate at which susceptibles lose immunity levels (dS waning terms). "
+            "Increasing causes faster loss of acquired immunity, raising prevalence "
+            "at equilibrium.",
     ),
     "early_to_late_rate": ParamSpec(
         name="early_to_late_rate",
@@ -81,6 +88,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=None,
         lower=1.0/60, upper=1.0/14,
         default=1.0/30,
+        description="Acute-to-chronic (early-to-late) stage transition rate. "
+            "Acts as to_late = rate * I_E in the ODE. "
+            "Increasing moves infections to the late (chronic) stage faster.",
     ),
     "vector_to_human_prob": ParamSpec(
         name="vector_to_human_prob",
@@ -88,6 +98,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=None,
         lower=0.1, upper=0.6,
         default=0.3,
+        description="Probability that an infectious bite results in a new infection. "
+            "Scales the base force of infection (lambda_h). "
+            "Increasing raises transmission intensity at every EIR level.",
     ),
     "immunity_build_rate": ParamSpec(
         name="immunity_build_rate",
@@ -95,6 +108,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=None,
         lower=0.0001, upper=0.01,
         default=0.002,
+        description="Base rate at which infected individuals gain immunity levels "
+            "(build_rate in dI_E, dI_L terms). "
+            "Increasing accelerates immunity acquisition during infection.",
     ),
     "immunity_build_saturation": ParamSpec(
         name="immunity_build_saturation",
@@ -102,6 +118,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=None,
         lower=0.5, upper=5.0,
         default=2.0,
+        description="Diminishing-returns exponent on immunity building at high immunity "
+            "(exp(-sat * frac) factor). "
+            "Increasing makes it harder to gain immunity at higher levels.",
     ),
 
     # =========== FUNCTIONAL IMMUNITY PARAMETERS ===========
@@ -114,6 +133,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,  # Special: functional parameter
         lower=0.3, upper=0.9,
         default=0.7,
+        description="Ceiling of the immunity protection curve. "
+            "Scales the (1 - protection) factor in force of infection (lambda_h). "
+            "Increasing allows higher-immunity individuals to block more infections.",
     ),
     "immunity_protection_rate": ParamSpec(
         name="immunity_protection_rate",
@@ -121,6 +143,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=1.0, upper=6.0,
         default=3.0,
+        description="Saturation speed of the immunity protection curve "
+            "(exponent in 1 - exp(-rate * frac)). "
+            "Increasing causes protection to saturate at lower immunity levels.",
     ),
 
     # immunity_clearance_mult: linear from low to high
@@ -130,6 +155,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.5, upper=1.5,
         default=1.0,
+        description="Clearance rate multiplier at zero immunity. "
+            "Effective clearance = base_clearance_rate * this multiplier. "
+            "Increasing shortens infections for naive individuals.",
     ),
     "immunity_clearance_high": ParamSpec(
         name="immunity_clearance_high",
@@ -137,6 +165,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=1.5, upper=5.0,
         default=3.0,
+        description="Clearance rate multiplier at maximum immunity. "
+            "Effective clearance = base_clearance_rate * this multiplier. "
+            "Increasing shortens infections for highly immune individuals.",
     ),
 
     # infectiousness_early: linear from high (low immunity) to low (high immunity)
@@ -146,6 +177,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.3, upper=1.0,
         default=0.7,
+        description="Infectiousness of early-stage (acute) infections at zero immunity. "
+            "Scales gametocyte contribution to human-to-vector transmission. "
+            "Only affects dynamics when EIR is emergent (not in input_eir mode).",
     ),
     "infectiousness_early_high": ParamSpec(
         name="infectiousness_early_high",
@@ -153,6 +187,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.1, upper=0.6,
         default=0.2,
+        description="Infectiousness of early-stage (acute) infections at max immunity. "
+            "Lower than _low because immune individuals produce fewer gametocytes. "
+            "Only affects dynamics when EIR is emergent (not in input_eir mode).",
     ),
 
     # infectiousness_late
@@ -162,6 +199,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.1, upper=0.5,
         default=0.3,
+        description="Infectiousness of late-stage (chronic) infections at zero immunity. "
+            "Chronic infections are less infectious than acute. "
+            "Only affects dynamics when EIR is emergent (not in input_eir mode).",
     ),
     "infectiousness_late_high": ParamSpec(
         name="infectiousness_late_high",
@@ -169,6 +209,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.02, upper=0.2,
         default=0.05,
+        description="Infectiousness of late-stage (chronic) infections at max immunity. "
+            "Lowest infectiousness category (chronic + high immunity). "
+            "Only affects dynamics when EIR is emergent (not in input_eir mode).",
     ),
 
     # detection_early
@@ -178,6 +221,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.8, upper=1.0,
         default=0.95,
+        description="RDT detection probability for early-stage infections at zero immunity. "
+            "Output-only parameter (does not affect ODE dynamics). "
+            "Used in compute_detected_prevalence_by_age_vectorized when fitting to RDT data.",
     ),
     "detection_early_high": ParamSpec(
         name="detection_early_high",
@@ -185,6 +231,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.5, upper=0.9,
         default=0.70,
+        description="RDT detection probability for early-stage infections at max immunity. "
+            "Output-only parameter (does not affect ODE dynamics). "
+            "Lower than _low because immune hosts have lower parasite density.",
     ),
 
     # detection_late
@@ -194,6 +243,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.4, upper=0.8,
         default=0.60,
+        description="RDT detection probability for late-stage infections at zero immunity. "
+            "Output-only parameter (does not affect ODE dynamics). "
+            "Chronic infections have lower parasite density than acute.",
     ),
     "detection_late_high": ParamSpec(
         name="detection_late_high",
@@ -201,6 +253,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.1, upper=0.4,
         default=0.20,
+        description="RDT detection probability for late-stage infections at max immunity. "
+            "Output-only parameter (does not affect ODE dynamics). "
+            "Lowest detection category (chronic + high immunity = submicroscopic).",
     ),
 
     # clinical_prob_early
@@ -210,6 +265,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.2, upper=0.8,
         default=0.5,
+        description="Probability of clinical (symptomatic) disease for early-stage "
+            "infections at zero immunity. Output-only parameter for clinical incidence "
+            "estimation. Increasing raises estimated clinical burden in naive hosts.",
     ),
     "clinical_prob_early_high": ParamSpec(
         name="clinical_prob_early_high",
@@ -217,6 +275,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.01, upper=0.2,
         default=0.05,
+        description="Probability of clinical disease for early-stage infections at max "
+            "immunity. Output-only parameter. Much lower than _low because immunity "
+            "suppresses symptoms even during acute infection.",
     ),
 
     # clinical_prob_late
@@ -226,6 +287,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.05, upper=0.3,
         default=0.1,
+        description="Probability of clinical disease for late-stage (chronic) infections "
+            "at zero immunity. Output-only parameter. Lower than early-stage because "
+            "chronic infections are less likely to cause symptoms.",
     ),
     "clinical_prob_late_high": ParamSpec(
         name="clinical_prob_late_high",
@@ -233,6 +297,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=-1,
         lower=0.005, upper=0.05,
         default=0.01,
+        description="Probability of clinical disease for late-stage infections at max "
+            "immunity. Output-only parameter. Lowest clinical probability category "
+            "(chronic + high immunity).",
     ),
 
     # =========== MOI PARAMETERS (non-immunity, keep indexed) ===========
@@ -242,6 +309,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=0,
         lower=0.8, upper=1.2,
         default=1.0,
+        description="Force-of-infection multiplier for MOI=1 (single infection). "
+            "Scales lambda_h for individuals with one concurrent infection. "
+            "Reference level, typically near 1.0.",
     ),
     "moi_mult_1": ParamSpec(
         name="moi_mult_1",
@@ -249,6 +319,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=1,
         lower=0.9, upper=1.5,
         default=1.1,
+        description="Force-of-infection multiplier for MOI=2 (two concurrent infections). "
+            "Values >1 mean superinfection increases susceptibility to further bites. "
+            "Increasing raises prevalence at high transmission.",
     ),
     "moi_mult_2": ParamSpec(
         name="moi_mult_2",
@@ -256,6 +329,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=2,
         lower=1.0, upper=2.0,
         default=1.2,
+        description="Force-of-infection multiplier for MOI=3 (three concurrent infections). "
+            "Highest MOI level. Increasing raises prevalence at very high transmission "
+            "where triple infections are common.",
     ),
     # moi_immunity_mult_0 fixed at 1.0, only calibrate 1 and 2
     "moi_immunity_mult_1": ParamSpec(
@@ -264,6 +340,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=1,
         lower=0.8, upper=3.0,
         default=1.2,
+        description="Immunity building rate multiplier for MOI=2. "
+            "Scales build_rate for individuals with two concurrent infections. "
+            "Values >1 mean superinfection accelerates immunity acquisition.",
     ),
     "moi_immunity_mult_2": ParamSpec(
         name="moi_immunity_mult_2",
@@ -271,6 +350,9 @@ DEFAULT_PARAM_SPECS: Dict[str, ParamSpec] = {
         index=2,
         lower=1.0, upper=4.0,
         default=1.4,
+        description="Immunity building rate multiplier for MOI=3. "
+            "Scales build_rate for individuals with three concurrent infections. "
+            "Increasing accelerates immunity gain at high transmission intensities.",
     ),
 }
 
